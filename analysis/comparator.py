@@ -63,11 +63,12 @@ def calculate_score_edge(odds: Odds, projection: Projection) -> float:
         team = match.group(1).lower().strip()
         line = float(match.group(2))
         away, home = [part.strip().lower() for part in projection.event.split('@', 1)]
+        side = _match_side(team, away, home)
         team_margin = (
             projection.projected_spread
-            if _team_label_matches(team, home)
+            if side == 'home'
             else -projection.projected_spread
-            if _team_label_matches(team, away)
+            if side == 'away'
             else None
         )
         return team_margin + line if team_margin is not None else 0
@@ -91,6 +92,35 @@ def _team_label_matches(label: str, team: str) -> bool:
         or token == initials
         for token in label_tokens
     )
+
+
+def _match_side(label: str, away: str, home: str) -> str | None:
+    """Disambiguate whether ``label`` refers to the away or home team."""
+    label_norm = ' '.join(label.lower().split())
+    away_norm = ' '.join(away.lower().split())
+    home_norm = ' '.join(home.lower().split())
+    if label_norm == away_norm:
+        return 'away'
+    if label_norm == home_norm:
+        return 'home'
+
+    matches_away = _team_label_matches(label, away)
+    matches_home = _team_label_matches(label, home)
+    if matches_away and not matches_home:
+        return 'away'
+    if matches_home and not matches_away:
+        return 'home'
+    if matches_away and matches_home:
+        # Prefer the closer/shorter exact-token match when one team name is a prefix of the other
+        # (e.g. "Michigan" vs "Michigan State").
+        label_words = set(re.findall(r"[a-z0-9]+", label_norm))
+        away_words = set(re.findall(r"[a-z0-9]+", away_norm))
+        home_words = set(re.findall(r"[a-z0-9]+", home_norm))
+        away_score = len(label_words & away_words) - len(away_words - label_words)
+        home_score = len(label_words & home_words) - len(home_words - label_words)
+        if away_score != home_score:
+            return 'away' if away_score > home_score else 'home'
+    return None
 
 
 def detect_moneyline_upset(event: str, sides: List[Odds], projection: Projection | None) -> str | None:

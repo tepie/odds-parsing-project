@@ -21,6 +21,8 @@ PROP_SCANS = (
 
 
 def decimal_to_american(decimal_odds: float) -> str:
+    if decimal_odds <= 1.0:
+        return "N/A"
     if decimal_odds >= 2.0:
         return f"+{int((decimal_odds - 1) * 100)}"
     return str(int(-100 / (decimal_odds - 1)))
@@ -32,18 +34,18 @@ def parse_american(value: str | float | None) -> float:
     text = str(value).strip()
     if not text:
         return 0.0
-    if text.replace("+", "").replace("-", "").replace(".", "").isdigit():
-        num = float(text)
-        if num >= 2:
-            return num
-        if num > 0:
-            return (num / 100) + 1
-        if num < 0:
-            return (100 / abs(num)) + 1
+    has_sign = text.startswith(("+", "-"))
     try:
-        return float(text)
+        num = float(text)
     except ValueError:
         return 0.0
+    if not has_sign and 1.0 < num < 20.0:
+        return num
+    if num >= 100 or (has_sign and num > 0):
+        return (num / 100) + 1
+    if num <= -100 or num < 0:
+        return (100 / abs(num)) + 1
+    return 0.0
 
 
 def parse_record(record: dict) -> dict | None:
@@ -65,6 +67,7 @@ def parse_record(record: dict) -> dict | None:
         "bookmaker": bookmaker,
         "odds": decimal_value,
         "odds_american": decimal_to_american(decimal_value),
+        "edge": float(record.get("score_edge") or record.get("ev") or 0.0),
         "source": source,
     }
 
@@ -127,33 +130,99 @@ def scrape_prop_summary() -> list[dict]:
 
 
 def render_markdown(rows: list[dict], limit: int) -> str:
-    top_rows = sorted(rows, key=lambda item: item["odds"], reverse=True)[:limit]
+    top_rows = sorted(
+        rows,
+        key=lambda item: (item.get("edge", 0.0), item["odds"]),
+        reverse=True,
+    )[:limit]
     lines = [
         "# Daily best odds summary",
         f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         "",
-        "| Sport | Market | Matchup | Selection | Book | Odds |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Sport | Market | Matchup | Selection | Book | Odds | Edge |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     if not top_rows:
         lines.append("No odds were captured.")
         return "\n".join(lines) + "\n"
     for row in top_rows:
+        edge_val = row.get("edge", 0.0)
         lines.append(
-            f"| {row['sport']} | {row['market']} | {row['event']} | {row['selection']} | {row['bookmaker']} | {row['odds_american']} ({row['odds']:.2f}) |"
+            f"| {row['sport']} | {row['market']} | {row['event']} | {row['selection']} | {row['bookmaker']} | {row['odds_american']} ({row['odds']:.2f}) | {edge_val:+.2f} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def render_edges_markdown(edges: list[dict], limit: int) -> str:
+    """Render categorized edge tables from ``run_all.py --json-output``."""
+    game_edges = sorted(
+        (
+            e for e in edges
+            if e.get("kind") == "GAME" and "moneyline upset" not in e.get("description", "")
+        ),
+        key=lambda e: e.get("score", 0.0),
+        reverse=True,
+    )[:limit]
+    upset_edges = sorted(
+        (
+            e for e in edges
+            if e.get("kind") == "GAME" and "moneyline upset" in e.get("description", "")
+        ),
+        key=lambda e: e.get("score", 0.0),
+        reverse=True,
+    )[:limit]
+    prop_edges = sorted(
+        (e for e in edges if e.get("kind") == "PROP"),
+        key=lambda e: e.get("score", 0.0),
+        reverse=True,
+    )[:limit]
+
+    lines = [
+        "# Daily Covers Edge Summary",
+        f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        "",
+    ]
+
+    def _append_section(title: str, items: list[dict], score_label: str) -> None:
+        lines.append(f"## {title}")
+        if not items:
+            lines.append("No edges found.")
+            lines.append("")
+            return
+        lines.append(f"| Rank | {score_label} | Sport | Opportunity | Details |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for idx, item in enumerate(items, 1):
+            lines.append(
+                f"| {idx} | {item.get('score', 0.0):+.2f} | {item.get('sport', '')} | "
+                f"{item.get('description', '')} | {item.get('detail', '')} |"
+            )
+        lines.append("")
+
+    _append_section("Top Game Edges (Spread & Total)", game_edges, "Edge (pts)")
+    _append_section("Moneyline Upsets", upset_edges, "Proj Margin")
+    _append_section("Top Player Props", prop_edges, "Diff")
+    return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=25)
+    parser.add_argument(
+        "--edges-json",
+        type=str,
+        default=None,
+        help="Optional path to JSON emitted by run_all.py --json-output (avoids re-scraping)",
+    )
     args = parser.parse_args()
 
-    rows = scrape_game_summary(args.limit)
-    rows.extend(scrape_prop_summary())
-
-    markdown = render_markdown(rows, args.limit)
+    if args.edges_json:
+        edges_path = Path(args.edges_json)
+        edges = json.loads(edges_path.read_text(encoding="utf-8")) if edges_path.exists() else []
+        markdown = render_edges_markdown(edges, args.limit)
+    else:
+        rows = scrape_game_summary(args.limit)
+        rows.extend(scrape_prop_summary())
+        markdown = render_markdown(rows, args.limit)
     summary_path = REPO_ROOT / "daily_best_odds.md"
     summary_path.write_text(markdown, encoding="utf-8")
     print(markdown)

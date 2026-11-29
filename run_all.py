@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import requests
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -12,6 +14,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from analysis.comparator import (
     analyze_comparisons,
     detect_moneyline_upset,
+    events_match,
     group_odds_by_player_market,
     projection_recommendation,
     _team_label_matches,
@@ -71,7 +74,7 @@ def collect_game_edges(sport: str, outlier_method: str, include_api: bool = Fals
         projection = next(
             (
                 item for item in projections
-                if item.event and best.event and item.event.lower() == best.event.lower()
+                if item.event and best.event and events_match(best.event, item.event)
             ),
             None,
         )
@@ -90,7 +93,7 @@ def collect_game_edges(sport: str, outlier_method: str, include_api: bool = Fals
             )
         )
     for event, sides in moneylines.items():
-        projection = next((item for item in projections if item.event and item.event.lower() == event.lower()), None)
+        projection = next((item for item in projections if item.event and events_match(event, item.event)), None)
         model_team = detect_moneyline_upset(event, sides, projection)
         if not model_team:
             continue
@@ -133,6 +136,8 @@ def collect_prop_edges(sport: str, limit: int) -> list[Edge]:
 
 
 def decimal_to_american(decimal_odds: float) -> str:
+    if decimal_odds <= 1.0:
+        return "N/A"
     if decimal_odds >= 2:
         return f"+{int((decimal_odds - 1) * 100)}"
     return str(int(-100 / (decimal_odds - 1)))
@@ -156,6 +161,12 @@ def main() -> int:
         action="store_true",
         help="Also query The Odds API; Covers is used by default",
     )
+    parser.add_argument(
+        "--json-output",
+        type=str,
+        default=None,
+        help="Optional path to write all collected edges as JSON",
+    )
     args = parser.parse_args()
 
     edges: list[Edge] = []
@@ -174,6 +185,13 @@ def main() -> int:
             print(f"Skipped {sport.upper()} props: {error}")
 
     edges.sort(key=lambda edge: edge.score, reverse=True)
+    if args.json_output:
+        output_path = Path(args.json_output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps([asdict(edge) for edge in edges], indent=2),
+            encoding="utf-8",
+        )
     print("\nGLOBAL EDGE RANKING")
     print("=" * 110)
     print(f"{'RANK':<5} {'EDGE':>8} {'SPORT':<6} {'TYPE':<5} {'OPPORTUNITY':<68} DETAILS")

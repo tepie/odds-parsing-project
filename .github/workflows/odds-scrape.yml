@@ -16,10 +16,14 @@ on:
   schedule:
     - cron: '0 11 * * *'
 
+concurrency:
+  group: odds-scrape-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       PYTHONUNBUFFERED: '1'
 
@@ -30,6 +34,13 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('requirements.txt') }}
 
       - name: Install dependencies
         run: |
@@ -37,13 +48,15 @@ jobs:
           python -m pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
-      - name: Run full game-edge scrape
+      - name: Run full game-edge and props scrape
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
         run: |
-          ARGS="--limit 25"
+          LIMIT=25
+          ARGS="--limit $LIMIT --json-output edges.json"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            ARGS="--limit ${{ inputs.limit }}"
+            LIMIT="${{ inputs.limit }}"
+            ARGS="--limit $LIMIT --json-output edges.json"
             if [ "${{ inputs.include_api }}" = "true" ]; then
               ARGS="$ARGS --include-odds-api"
             fi
@@ -51,19 +64,23 @@ jobs:
           echo "Running: python run_all.py $ARGS"
           python run_all.py $ARGS
 
-      - name: Build daily best odds summary
+      - name: Build daily edge summary
+        if: always()
         run: |
-          python scripts/daily_best_odds.py --limit 25
+          LIMIT=25
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            LIMIT="${{ inputs.limit }}"
+          fi
+          python scripts/daily_best_odds.py --edges-json edges.json --limit "$LIMIT"
 
       - name: Upload scrape artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: odds-scrape-artifacts
+          retention-days: 14
           path: |
-            odds_data.json
-            nfl_touchdowns.json
-            nfl_passing_yards.json
-            mlb_home_runs.json
+            edges.json
             daily_best_odds.md
+            odds_data.json
           if-no-files-found: warn

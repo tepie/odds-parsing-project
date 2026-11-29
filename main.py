@@ -18,6 +18,8 @@ from reports.generator import generate_html_report
 from datetime import datetime
 
 def decimal_to_american(decimal_odds):
+    if decimal_odds <= 1.0:
+        return 0
     if decimal_odds >= 2.0:
         return int((decimal_odds - 1) * 100)
     else:
