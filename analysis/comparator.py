@@ -63,11 +63,12 @@ def calculate_score_edge(odds: Odds, projection: Projection) -> float:
         team = match.group(1).lower().strip()
         line = float(match.group(2))
         away, home = [part.strip().lower() for part in projection.event.split('@', 1)]
+        side = _match_side(team, away, home)
         team_margin = (
             projection.projected_spread
-            if _team_label_matches(team, home)
+            if side == 'home'
             else -projection.projected_spread
-            if _team_label_matches(team, away)
+            if side == 'away'
             else None
         )
         return team_margin + line if team_margin is not None else 0
@@ -91,6 +92,35 @@ def _team_label_matches(label: str, team: str) -> bool:
         or token == initials
         for token in label_tokens
     )
+
+
+def _match_side(label: str, away: str, home: str) -> str | None:
+    """Disambiguate whether ``label`` refers to the away or home team."""
+    label_norm = ' '.join(label.lower().split())
+    away_norm = ' '.join(away.lower().split())
+    home_norm = ' '.join(home.lower().split())
+    if label_norm == away_norm:
+        return 'away'
+    if label_norm == home_norm:
+        return 'home'
+
+    matches_away = _team_label_matches(label, away)
+    matches_home = _team_label_matches(label, home)
+    if matches_away and not matches_home:
+        return 'away'
+    if matches_home and not matches_away:
+        return 'home'
+    if matches_away and matches_home:
+        # Prefer the closer/shorter exact-token match when one team name is a prefix of the other
+        # (e.g. "Michigan" vs "Michigan State").
+        label_words = set(re.findall(r"[a-z0-9]+", label_norm))
+        away_words = set(re.findall(r"[a-z0-9]+", away_norm))
+        home_words = set(re.findall(r"[a-z0-9]+", home_norm))
+        away_score = len(label_words & away_words) - len(away_words - label_words)
+        home_score = len(label_words & home_words) - len(home_words - label_words)
+        if away_score != home_score:
+            return 'away' if away_score > home_score else 'home'
+    return None
 
 
 def detect_moneyline_upset(event: str, sides: List[Odds], projection: Projection | None) -> str | None:
@@ -189,6 +219,71 @@ def find_best_odds(comparison: OddsComparison) -> Odds:
     if not comparison.odds_list:
         return None
     return max(comparison.odds_list, key=lambda o: o.odds)
+
+
+def select_moneyline_underdogs(
+    comparisons: Dict[str, OddsComparison],
+    projections: List[Projection],
+    max_projected_deficit: float = 3.0,
+) -> List[OddsComparison]:
+    """Keep market underdogs projected to win or finish within the allowed deficit."""
+    events: dict[str, list[tuple[OddsComparison, float, str]]] = defaultdict(list)
+    for comparison in comparisons.values():
+        if comparison.market != "moneyline" or not comparison.odds_list:
+            continue
+        first_odds = comparison.odds_list[0]
+        if not first_odds.event or not first_odds.selection:
+            continue
+        median_odds = statistics.median(odds.odds for odds in comparison.odds_list)
+        events[first_odds.event.casefold().strip()].append(
+            (comparison, median_odds, first_odds.selection)
+        )
+
+    underdogs = []
+    for event_sides in events.values():
+        sides = [(comparison, price) for comparison, price, _ in event_sides]
+        if len(sides) != 2 or sides[0][1] == sides[1][1]:
+            continue
+        underdog_index = max(range(2), key=lambda index: sides[index][1])
+        underdog, _ = sides[underdog_index]
+        dog_selection = event_sides[underdog_index][2]
+        favorite_selection = event_sides[1 - underdog_index][2]
+        event = underdog.odds_list[0].event
+        if not event:
+            continue
+        projection = next(
+            (
+                item for item in projections
+                if item.event and events_match(event, item.event)
+            ),
+            None,
+        )
+        if (
+            not projection
+            or projection.away_score is None
+            or projection.home_score is None
+        ):
+            continue
+
+        away, home = [part.strip() for part in event.split("@", 1)]
+        if _team_label_matches(dog_selection, away):
+            dog_score = projection.away_score
+        elif _team_label_matches(dog_selection, home):
+            dog_score = projection.home_score
+        else:
+            continue
+
+        if _team_label_matches(favorite_selection, away):
+            favorite_score = projection.away_score
+        elif _team_label_matches(favorite_selection, home):
+            favorite_score = projection.home_score
+        else:
+            continue
+
+        if dog_score >= favorite_score - max_projected_deficit:
+            underdogs.append(underdog)
+    return underdogs
+
 
 def calculate_blended_score(comparison: OddsComparison) -> float:
     """

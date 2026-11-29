@@ -13,6 +13,8 @@ def detect_outliers_zscore(odds_list: List[Odds], threshold: float = 2.0) -> Lis
     odds_values = [o.odds for o in odds_list]
     mean = statistics.mean(odds_values)
     stdev = statistics.stdev(odds_values)
+    if stdev == 0:
+        return odds_list
     
     filtered = []
     for odds in odds_list:
